@@ -9,7 +9,7 @@ on:
       version:
         description: 'Plugin version, e.g. 0.1.0'
         required: true
-        default: '0.2.0'
+        default: '0.3.0'
 
 jobs:
   build:
@@ -135,7 +135,13 @@ jobs:
             ## Yazi MOS plugin ${{ steps.version.outputs.VERSION }}
 
             The Yazi ${{ steps.yazi.outputs.VERSION }} binaries are embedded in the architecture-specific .deb.
-            Install the plugin from the MOS Hub; dependencies are managed from the plugin page.
+
+            Required dependencies (`file`, `ripgrep`, `fd-find`, `fzf`, `zoxide`, `jq`)
+            install with the plugin and are restored from the plugin package cache on boot.
+            Optional preview packages (`ffmpeg`, `poppler-utils`, `p7zip-full`, `imagemagick`,
+            `resvg`, `udisks2`, `zip`) are installed from the plugin page. Their `.deb` cache
+            stays in RAM unless an app directory is configured, in which case it is stored
+            under `<app_dir>/deps` and restored on boot.
           files: |
             yazi-${{ steps.version.outputs.VERSION }}-1+mos-plugin_amd64.deb
             yazi-${{ steps.version.outputs.VERSION }}-1+mos-plugin_amd64.deb.md5

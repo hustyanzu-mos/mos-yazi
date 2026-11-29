@@ -1,1 +1,6 @@
 file
+ripgrep
+fd-find
+fzf
+zoxide
+jq

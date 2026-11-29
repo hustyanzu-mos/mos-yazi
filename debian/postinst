@@ -3,7 +3,7 @@ set -e
 PLG=/boot/optional/plugins/yazi
 SHARE=/usr/share/yazi-plugin
 
-mkdir -p "$PLG/packages"
+mkdir -p "$PLG/packages/partial"
 
 for f in yazi-backend yazi-wrapper ya-wrapper functions; do
   cp -f "$SHARE/$f" "$PLG/$f"
@@ -14,12 +14,25 @@ if [ ! -f "$PLG/settings.json" ]; then
   cp -f "$SHARE/settings.json" "$PLG/settings.json"
 fi
 
-if [ ! -f "$PLG/packages/packages" ] && [ -f "$SHARE/packages" ]; then
+# The boot-time list is always the required set. Optional dependency .deb
+# files are kept in the app directory (or RAM), never in the /boot cache.
+if [ -f "$SHARE/packages" ]; then
   cp -f "$SHARE/packages" "$PLG/packages/packages"
 fi
 
+# Remove optional dependency packages left in the shared /boot cache by 0.2.0.
+# Keep unknown files: they may be required dependencies of the required set.
+for deb in "$PLG/packages"/*.deb; do
+  [ -e "$deb" ] || continue
+  base="${deb##*/}"
+  base="${base%%_*}"
+  case " ffmpeg poppler-utils p7zip-full imagemagick resvg udisks2 git zip unzip " in
+    *" $base "*) rm -f "$deb" ;;
+  esac
+done
+
 if [ ! -e /usr/bin/fd ] && command -v fdfind >/dev/null 2>&1; then
-  ln -sf fdfind /usr/bin/fd
+  ln -sf fdfind /usr/bin/fd 2>/dev/null || true
 fi
 
 /usr/bin/plugins/yazi prepare >/dev/null 2>&1 || true

@@ -12,8 +12,10 @@
       <v-alert v-if="status.storage_mode === 'ram'" type="warning" variant="tonal" class="mb-4">
         <div class="font-weight-medium">Everything is in RAM</div>
         <div class="text-body-2 mt-1">
-          No app directory is configured. Config, data, state, and cache will be lost on reboot.
-          Set one absolute directory below to persist this app.
+          No app directory is configured. Config, data, state, cache, and the optional dependency
+          package cache will be lost on reboot. Required dependencies are restored from the plugin
+          package cache. Set one absolute directory below to persist this app and its optional
+          dependencies.
         </div>
       </v-alert>
 
@@ -52,6 +54,27 @@
             </v-col>
           </v-row>
 
+          <v-row>
+            <v-col cols="12" md="3">
+              <div class="text-caption text-medium-emphasis">Required packages</div>
+              <div class="text-body-2 text-truncate">{{ status.core_cache || '-' }}</div>
+            </v-col>
+            <v-col cols="12" md="3">
+              <div class="text-caption text-medium-emphasis">Optional package cache</div>
+              <div class="text-body-2 text-truncate">{{ status.deps_cache || '-' }}</div>
+            </v-col>
+            <v-col cols="12" md="3">
+              <div class="text-caption text-medium-emphasis">Optional cache</div>
+              <v-chip
+                size="small"
+                :color="status.deps_persisted ? 'success' : 'info'"
+                variant="tonal"
+              >
+                {{ status.deps_persisted ? 'Persistent' : 'RAM' }}
+              </v-chip>
+            </v-col>
+          </v-row>
+
           <div class="d-flex flex-wrap ga-2 mt-4">
             <v-btn size="small" variant="text" @click="refreshAll">Refresh</v-btn>
           </div>
@@ -67,7 +90,16 @@
           <span>Dependencies</span>
           <v-spacer />
           <v-chip :color="missingDeps.length ? 'warning' : 'success'" size="small" variant="tonal">
-            {{ missingDeps.length ? `${missingDeps.length} missing` : 'Ready' }}
+            {{ missingDeps.length ? `${missingDeps.length} required missing` : 'Required ready' }}
+          </v-chip>
+          <v-chip
+            v-if="missingOptional.length"
+            color="info"
+            size="small"
+            variant="tonal"
+            class="ml-2"
+          >
+            {{ missingOptional.length }} optional missing
           </v-chip>
         </v-card-title>
         <v-card-text>
@@ -96,7 +128,7 @@
                 :disabled="status.deps_installing"
                 @click="installGroup(group.key)"
               >
-                Install
+                {{ group.required ? 'Repair' : 'Install' }}
               </v-btn>
             </div>
             <div class="text-caption text-medium-emphasis mt-1">{{ group.note }}</div>
@@ -115,8 +147,11 @@
           </div>
 
           <p class="text-caption text-medium-emphasis mt-2">
-            Only <code>file</code> is installed automatically. The media group is a large download
-            and is only needed for video, PDF, archive, and AVIF/HEIC/JXL previews.
+            Required dependencies are installed by MOS Hub together with the plugin, and their
+            <code>.deb</code> cache is kept in the plugin directory under <code>/boot</code>.
+            Optional dependencies are installed into RAM. Their package cache is also in RAM
+            unless an app directory is configured; then it is stored under
+            <code>{{ status.deps_cache || 'app-dir/deps' }}</code> and restored at boot.
           </p>
           <p class="text-caption text-medium-emphasis">
             Image preview also requires a terminal that supports Kitty graphics, Sixel, or iTerm2 images.
@@ -133,7 +168,7 @@
           <v-text-field
             v-model="form.data_dir"
             label="App directory (optional)"
-            hint="Empty uses RAM (/run/yazi). Set one absolute directory; config, data, state, and cache go under it."
+            hint="Empty uses RAM (/run/yazi). Set one absolute directory; config, data, state, cache, and the optional dependency package cache go under it."
             persistent-hint
             density="compact"
             variant="outlined"
@@ -153,8 +188,10 @@
 
           <p class="text-body-2 text-medium-emphasis mt-2">
             With an app directory, Yazi keeps <code>config/</code>, <code>data/</code>,
-            <code>state/</code>, and <code>cache/</code> inside it. With no directory, all four
-            are in <code>/run/yazi</code> and are discarded on reboot.
+            <code>state/</code>, <code>cache/</code>, and optional dependency packages under
+            <code>deps/</code> inside it. With no directory, everything is in
+            <code>/run/yazi</code> and is discarded on reboot. Required dependencies are always
+            restored from the plugin package cache under <code>/boot</code>.
           </p>
 
           <div class="d-flex flex-wrap ga-2 mt-4">
@@ -238,25 +275,23 @@ const status = reactive({
   command: 'yazi',
   deps: {},
   missing_deps: [],
+  missing_optional: [],
   deps_installing: false,
   deps_failed: false,
   deps_log: '',
+  core_cache: '',
+  deps_cache: '',
+  deps_persisted: false,
 });
 
 const depGroups = [
   {
     key: 'core',
     title: 'Required',
-    note: 'MIME detection. Without this, Yazi cannot preview files.',
+    required: true,
+    note: 'Installed with the plugin and restored from the plugin package cache on boot.',
     deps: [
       { key: 'file', label: 'file' },
-    ],
-  },
-  {
-    key: 'search',
-    title: 'Search & navigation',
-    note: 'Small packages for content search, file search, and jumps.',
-    deps: [
       { key: 'rg', label: 'ripgrep' },
       { key: 'fd', label: 'fd' },
       { key: 'fzf', label: 'fzf' },
@@ -266,8 +301,8 @@ const depGroups = [
   },
   {
     key: 'media',
-    title: 'Media previews',
-    note: 'Large download. Only needed for video, PDF, archives, and AVIF/HEIC/JXL.',
+    title: 'Optional media previews',
+    note: 'Large download. Only needed for video, PDF, archives, and AVIF/HEIC/JXL previews.',
     deps: [
       { key: 'ffmpeg', label: 'ffmpeg' },
       { key: 'pdftoppm', label: 'poppler' },
@@ -277,14 +312,12 @@ const depGroups = [
   },
   {
     key: 'extras',
-    title: 'Extras',
-    note: 'Git status, disk mount, SVG, and zip support.',
+    title: 'Optional extras',
+    note: 'SVG preview, disk mount, and ZIP creation. git and unzip are part of MOS.',
     deps: [
       { key: 'resvg', label: 'resvg' },
-      { key: 'git', label: 'git' },
       { key: 'udisksctl', label: 'udisks2' },
       { key: 'zip', label: 'zip' },
-      { key: 'unzip', label: 'unzip' },
     ],
   },
 ];
@@ -300,6 +333,7 @@ const pluginCommands = [
 ].join('\n');
 
 const missingDeps = computed(() => status.missing_deps || []);
+const missingOptional = computed(() => status.missing_optional || []);
 
 function groupMissing(group) {
   return group.deps.filter((dep) => !status.deps[dep.key]).length;
@@ -365,9 +399,13 @@ async function refreshStatus() {
   status.command = out.command || 'yazi';
   status.deps = out.deps || {};
   status.missing_deps = Array.isArray(out.missing_deps) ? out.missing_deps : [];
+  status.missing_optional = Array.isArray(out.missing_optional) ? out.missing_optional : [];
   status.deps_installing = out.deps_installing === true;
   status.deps_failed = out.deps_failed === true;
   status.deps_log = out.deps_log || '';
+  status.core_cache = out.core_cache || '';
+  status.deps_cache = out.deps_cache || '';
+  status.deps_persisted = out.deps_persisted === true;
 }
 
 async function refreshAll() {

@@ -34,9 +34,10 @@ yazi_resolve_paths() {
   YAZI_DATA_ROOT="$YAZI_APP_ROOT/data"
   YAZI_STATE_ROOT="$YAZI_APP_ROOT/state"
   YAZI_CACHE_ROOT="$YAZI_APP_ROOT/cache"
+  YAZI_DEPS_ROOT="$YAZI_APP_ROOT/deps"
 }
 
 yazi_prepare() {
   yazi_resolve_paths
-  mkdir -p "$YAZI_CONFIG_ROOT" "$YAZI_DATA_ROOT" "$YAZI_STATE_ROOT" "$YAZI_CACHE_ROOT" 2>/dev/null || true
+  mkdir -p "$YAZI_CONFIG_ROOT" "$YAZI_DATA_ROOT" "$YAZI_STATE_ROOT" "$YAZI_CACHE_ROOT" "$YAZI_DEPS_ROOT" 2>/dev/null || true
 }

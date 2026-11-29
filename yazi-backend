@@ -16,11 +16,16 @@ FAILED_FILE="$PKG_DIR/.failed"
 LOG_FILE="$PKG_DIR/install.log"
 SHARE_DIR="$YAZI_SHARE_DIR"
 
-CORE_DEPS="file"
-SEARCH_DEPS="ripgrep fd-find fzf zoxide jq"
+# Required packages are installed by MOS Hub when the plugin is installed and
+# replayed from /boot on every boot. Optional packages are user-selected and
+# their .deb cache lives in the app directory (persistent) or in RAM.
+CORE_DEPS="file ripgrep fd-find fzf zoxide jq"
 MEDIA_DEPS="ffmpeg poppler-utils p7zip-full imagemagick"
-EXTRA_DEPS="resvg udisks2 git zip unzip"
-DEPS="$CORE_DEPS $SEARCH_DEPS $MEDIA_DEPS $EXTRA_DEPS"
+EXTRA_DEPS="resvg udisks2 zip"
+OPTIONAL_DEPS="$MEDIA_DEPS $EXTRA_DEPS"
+DEPS="$CORE_DEPS $OPTIONAL_DEPS"
+
+# git and unzip are part of the MOS base image; the plugin must not manage them.
 
 say() { echo "$*"; }
 has_cmd() { command -v "$1" >/dev/null 2>&1; }
@@ -52,6 +57,26 @@ ensure_settings() {
 ensure_dirs() {
   yazi_prepare
   mkdir -p "$PKG_DIR" 2>/dev/null || true
+  sync_optional_cache
+}
+
+# If the user sets an app directory after installing optional dependencies in
+# RAM, move the already downloaded .deb files to the persistent cache so they
+# can be restored on the next boot.
+sync_optional_cache() {
+  [ "$YAZI_STORAGE_MODE" = "custom" ] || return 0
+  [ -d "$YAZI_RAM_DIR/deps" ] || return 0
+  local src_dir src dest_dir dest
+  for src_dir in "$YAZI_RAM_DIR"/deps/*; do
+    [ -d "$src_dir" ] || continue
+    dest_dir="$YAZI_DEPS_ROOT/${src_dir##*/}"
+    mkdir -p "$dest_dir" 2>/dev/null || continue
+    for src in "$src_dir"/*.deb; do
+      [ -f "$src" ] || continue
+      dest="$dest_dir/${src##*/}"
+      [ -f "$dest" ] || cp -f "$src" "$dest" 2>/dev/null || true
+    done
+  done
 }
 
 current_version() {
@@ -68,9 +93,7 @@ dep_command() {
     fzf) echo fzf ;;
     zoxide) echo zoxide ;;
     jq) echo jq ;;
-    git) echo git ;;
     zip) echo zip ;;
-    unzip) echo unzip ;;
     ffmpeg) echo ffmpeg ;;
     poppler-utils) echo pdftoppm ;;
     p7zip-full) echo 7z ;;
@@ -84,10 +107,18 @@ dep_command() {
 group_deps() {
   case "$1" in
     core) echo "$CORE_DEPS" ;;
-    search) echo "$SEARCH_DEPS" ;;
     media) echo "$MEDIA_DEPS" ;;
     extras) echo "$EXTRA_DEPS" ;;
+    optional) echo "$OPTIONAL_DEPS" ;;
     all) echo "$DEPS" ;;
+    *) return 1 ;;
+  esac
+}
+
+group_cache_dir() {
+  case "$1" in
+    core) echo "$PKG_DIR" ;;
+    media|extras) echo "$YAZI_DEPS_ROOT/$1" ;;
     *) return 1 ;;
   esac
 }
@@ -100,22 +131,22 @@ group_missing() {
   done
 }
 
+missing_core() {
+  local pkg
+  for pkg in $CORE_DEPS; do
+    has_cmd "$(dep_command "$pkg")" || echo "$pkg"
+  done
+}
+
+missing_optional() {
+  local pkg
+  for pkg in $OPTIONAL_DEPS; do
+    has_cmd "$(dep_command "$pkg")" || echo "$pkg"
+  done
+}
+
 missing_deps() {
-  has_cmd file || echo file
-  has_cmd rg || echo rg
-  has_cmd fd || echo fd
-  has_cmd fzf || echo fzf
-  has_cmd zoxide || echo zoxide
-  has_cmd jq || echo jq
-  has_cmd ffmpeg || echo ffmpeg
-  has_cmd pdftoppm || echo pdftoppm
-  has_cmd 7z || echo 7z
-  has_cmd magick || echo magick
-  has_cmd resvg || echo resvg
-  has_cmd git || echo git
-  has_cmd udisksctl || echo udisksctl
-  has_cmd zip || echo zip
-  has_cmd unzip || echo unzip
+  missing_core
 }
 
 current_boot_id() {
@@ -133,18 +164,55 @@ worker_running() {
   return 1
 }
 
+ensure_fd_link() {
+  if [ ! -e /usr/bin/fd ] && has_cmd fdfind; then
+    ln -sf fdfind /usr/bin/fd 2>/dev/null || true
+  fi
+}
+
 cmd_prepare() {
   ensure_settings
   ensure_dirs
+  ensure_fd_link
+  return 0
+}
+
+# Restore optional dependencies from the persistent app-directory cache.
+# With no app directory the cache is in RAM, so there is nothing to restore.
+cmd_restore_optional() {
+  ensure_settings
+  ensure_dirs
+  if [ "$YAZI_STORAGE_MODE" != "custom" ]; then
+    say "No app directory configured; optional dependency cache is in RAM"
+    return 0
+  fi
+  [ -d "$YAZI_DEPS_ROOT" ] || return 0
+  [ -z "$(missing_optional)" ] && return 0
+
+  local -a debs=()
+  local f
+  while IFS= read -r -d '' f; do
+    debs+=("$f")
+  done < <(find "$YAZI_DEPS_ROOT" -mindepth 2 -maxdepth 2 -type f -name '*.deb' -print0 2>/dev/null)
+  if [ ${#debs[@]} -eq 0 ]; then
+    return 0
+  fi
+
+  say "Restoring optional dependencies from $YAZI_DEPS_ROOT"
+  dpkg -i "${debs[@]}" >/dev/null 2>&1 || true
+  dpkg --configure -a >/dev/null 2>&1 || true
+  ldconfig 2>/dev/null || true
+  ensure_fd_link
   return 0
 }
 
 cmd_status() {
   local installed=false version config_exists=false installing=false failed=false
-  local missing_json="" dep first=true
+  local missing_json="" missing_optional_json="" dep first=true first_optional=true
 
   ensure_settings
   ensure_dirs
+  ensure_fd_link
 
   [ -x "$YAZI_BIN" ] && installed=true
   version="$(current_version)"
@@ -165,7 +233,7 @@ cmd_status() {
   local -a missing=()
   while IFS= read -r dep; do
     [ -n "$dep" ] && missing+=("$dep")
-  done < <(missing_deps)
+  done < <(missing_core)
 
   for dep in "${missing[@]}"; do
     if [ "$first" = true ]; then
@@ -176,14 +244,32 @@ cmd_status() {
     missing_json+="\"$dep\""
   done
 
-  printf '{"installed":%s,"version":"%s","app_root":"%s","storage_mode":"%s","config":"%s","config_root":"%s","data":"%s","data_root":"%s","config_exists":%s,"command":"yazi","deps":{"file":%s,"rg":%s,"fd":%s,"fzf":%s,"zoxide":%s,"jq":%s,"ffmpeg":%s,"pdftoppm":%s,"7z":%s,"magick":%s,"resvg":%s,"git":%s,"udisksctl":%s,"zip":%s,"unzip":%s},"missing_deps":[%s],"deps_installing":%s,"deps_failed":%s,"deps_log":"%s"}\n' \
+  local -a missing_optional_list=()
+  while IFS= read -r dep; do
+    [ -n "$dep" ] && missing_optional_list+=("$dep")
+  done < <(missing_optional)
+
+  for dep in "${missing_optional_list[@]}"; do
+    if [ "$first_optional" = true ]; then
+      first_optional=false
+    else
+      missing_optional_json+=","
+    fi
+    missing_optional_json+="\"$dep\""
+  done
+
+  local persisted=false
+  [ "$YAZI_STORAGE_MODE" = "custom" ] && persisted=true
+
+  printf '{"installed":%s,"version":"%s","app_root":"%s","storage_mode":"%s","config":"%s","config_root":"%s","data":"%s","data_root":"%s","config_exists":%s,"command":"yazi","deps":{"file":%s,"rg":%s,"fd":%s,"fzf":%s,"zoxide":%s,"jq":%s,"ffmpeg":%s,"pdftoppm":%s,"7z":%s,"magick":%s,"resvg":%s,"udisksctl":%s,"zip":%s},"missing_deps":[%s],"missing_optional":[%s],"deps_installing":%s,"deps_failed":%s,"deps_log":"%s","core_cache":"%s","deps_cache":"%s","deps_persisted":%s}\n' \
     "$installed" "$version" "$YAZI_APP_ROOT" "$YAZI_STORAGE_MODE" \
     "$YAZI_CONFIG_ROOT" "$YAZI_CONFIG_ROOT" "$YAZI_DATA_ROOT" "$YAZI_DATA_ROOT" "$config_exists" \
     "$(cmd_bool file)" "$(cmd_bool rg)" "$(cmd_bool fd)" "$(cmd_bool fzf)" \
     "$(cmd_bool zoxide)" "$(cmd_bool jq)" "$(cmd_bool ffmpeg)" "$(cmd_bool pdftoppm)" \
-    "$(cmd_bool 7z)" "$(cmd_bool magick)" "$(cmd_bool resvg)" "$(cmd_bool git)" \
-    "$(cmd_bool udisksctl)" "$(cmd_bool zip)" "$(cmd_bool unzip)" \
-    "$missing_json" "$installing" "$failed" "$LOG_FILE"
+    "$(cmd_bool 7z)" "$(cmd_bool magick)" "$(cmd_bool resvg)" \
+    "$(cmd_bool udisksctl)" "$(cmd_bool zip)" \
+    "$missing_json" "$missing_optional_json" "$installing" "$failed" "$LOG_FILE" \
+    "$PKG_DIR" "$YAZI_DEPS_ROOT" "$persisted"
 }
 
 cmd_start_deps_worker() {
@@ -221,55 +307,76 @@ cmd_install_group() {
   ensure_settings
   ensure_dirs
   local group="${1:-}"
-  if ! group_deps "$group" >/dev/null 2>&1; then
-    echo "Unknown dependency group: $group" >&2
-    return 2
-  fi
+  case "$group" in
+    core|media|extras) ;;
+    *)
+      echo "Unknown dependency group: $group" >&2
+      return 2
+      ;;
+  esac
   cmd_start_deps_worker "$group"
 }
 
+cleanup_old_debs() {
+  local dir="$1" deb base old
+  for deb in "$dir"/*.deb; do
+    [ -e "$deb" ] || continue
+    base="${deb##*/}"
+    base="${base%%_*}"
+    ls -1 "$dir/${base}_"*.deb 2>/dev/null | sort -V | head -n -1 | while IFS= read -r old; do
+      rm -f "$old"
+    done
+  done
+}
+
 cmd_install_deps_worker() {
+  ensure_settings
+  ensure_dirs
   local group="${1:-core}"
-  local deps
+  local deps cache_dir
   deps="$(group_deps "$group")" || exit 2
+  cache_dir="$(group_cache_dir "$group")" || exit 2
+  mkdir -p "$cache_dir/partial" 2>/dev/null || true
+
   echo "$(current_boot_id) $$" > "$PID_FILE"
   exec >>"$LOG_FILE" 2>&1
   echo "=== Yazi dependencies ($group): $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+  echo "Cache: $cache_dir"
 
   local apt=apt-get
   if command -v apt-get.orig >/dev/null 2>&1; then
     apt=apt-get.orig
   fi
 
-  local rc=0
-  rm -f "$PKG_DIR"/*.deb 2>/dev/null || true
-
-  DEBIAN_FRONTEND=noninteractive "$apt" update || rc=1
+  DEBIAN_FRONTEND=noninteractive "$apt" update >/dev/null 2>&1 || true
 
   install_one() {
     local pkg="$1"
     local -a debs=()
     local f
-    rm -f "$PKG_DIR"/*.deb 2>/dev/null || true
+
     if ! DEBIAN_FRONTEND=noninteractive "$apt" install -y --download-only --no-install-recommends \
-      -o Dir::Cache::archives="$PKG_DIR" "$pkg" >/dev/null 2>&1; then
-      echo "Download failed: $pkg"
-      return 1
+      -o Dir::Cache::archives="$cache_dir" "$pkg" >/dev/null 2>&1; then
+      echo "Download failed: $pkg (trying cached packages)"
     fi
-    for f in "$PKG_DIR"/*.deb; do
+
+    cleanup_old_debs "$cache_dir"
+    for f in "$cache_dir"/*.deb; do
       [ -f "$f" ] && debs+=("$f")
     done
-    if [ ${#debs[@]} -gt 0 ]; then
-      if ! dpkg -i "${debs[@]}" >/dev/null 2>&1; then
-        echo "dpkg failed: $pkg"
-        return 1
-      fi
+    if [ ${#debs[@]} -eq 0 ]; then
+      echo "No cached package for: $pkg"
+      return 1
+    fi
+    if ! dpkg -i "${debs[@]}" >/dev/null 2>&1; then
+      echo "dpkg failed: $pkg"
+      return 1
     fi
     echo "Installed: $pkg"
     return 0
   }
 
-  local pkg
+  local rc=0 pkg
   for pkg in $deps; do
     has_cmd "$(dep_command "$pkg")" && continue
     install_one "$pkg" || rc=1
@@ -277,10 +384,7 @@ cmd_install_deps_worker() {
 
   dpkg --configure -a >/dev/null 2>&1 || true
   ldconfig 2>/dev/null || true
-
-  if ! has_cmd fd && has_cmd fdfind; then
-    ln -sf fdfind /usr/bin/fd 2>/dev/null || true
-  fi
+  ensure_fd_link
 
   local missing
   missing="$(group_missing "$group" | tr '\n' ' ')"
@@ -314,11 +418,12 @@ case "${1:-}" in
   install_deps) cmd_install_deps ;;
   install_group) cmd_install_group "${2:-}" ;;
   __install_deps_worker) cmd_install_deps_worker "${2:-core}" ;;
+  restore_optional) cmd_restore_optional ;;
   prepare) cmd_prepare ;;
   version) current_version ;;
   uninstall) cmd_uninstall ;;
   *)
-    echo "Usage: $0 {status|install_deps|prepare|version|uninstall}" >&2
+    echo "Usage: $0 {status|install_deps|install_group <group>|restore_optional|prepare|version|uninstall}" >&2
     exit 2
     ;;
 esac

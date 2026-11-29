@@ -19,7 +19,7 @@ _restore() {
     cp -f "$SHARE_DIR/settings.json" "$PLG_DIR/settings.json"
   fi
 
-  if [ ! -f "$PLG_DIR/packages/packages" ] && [ -f "$SHARE_DIR/packages" ]; then
+  if [ -f "$SHARE_DIR/packages" ]; then
     cp -f "$SHARE_DIR/packages" "$PLG_DIR/packages/packages"
   fi
 
@@ -47,6 +47,10 @@ _restore() {
 
   if [ -x "$HB" ]; then
     "$HB" prepare >/dev/null 2>&1 || true
+    # Optional dependency .deb files are persisted only when an app directory
+    # is configured. With no app directory the cache is in RAM and this is a
+    # no-op after a reboot.
+    "$HB" restore_optional >/dev/null 2>&1 || true
     "$HB" install_deps >/dev/null 2>&1 || true
   fi
 }
@@ -73,6 +77,14 @@ plugin_update() {
 
 mos_start() {
   _restore
+}
+
+# Runs after pools and remote mounts are available. This is where an optional
+# dependency cache stored in an app directory on a pool can be restored.
+mos_start_after_services() {
+  if [ -x "$HB" ]; then
+    "$HB" restore_optional >/dev/null 2>&1 || true
+  fi
 }
 
 mos_osupdate() {
